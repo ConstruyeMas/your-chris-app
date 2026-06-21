@@ -18,7 +18,6 @@ const PORT = Number(process.env.PORT || 8787);
 // so the server serves the right files regardless of where it is started from.
 const ROOT_DIR = path.resolve(__dirname, "..");
 const config = loadConfig();
-config.mercadoPago.checkoutMockPath = "/mock-mercadopago-checkout.html";
 config.mercadoPago.publicBaseUrl = config.mercadoPago.publicBaseUrl || `http://localhost:${PORT}`;
 
 const MIME_TYPES = {
@@ -85,8 +84,11 @@ function serveStaticFile(response, filePath) {
 
 function safeFilePath(urlPathname) {
   const normalizedPath = path.normalize(path.join(ROOT_DIR, urlPathname));
+  // Verifica el limite con separador para que un hermano tipo "<root>-otro"
+  // no pase el filtro (H8).
+  const rootWithSep = ROOT_DIR.endsWith(path.sep) ? ROOT_DIR : ROOT_DIR + path.sep;
 
-  if (!normalizedPath.startsWith(ROOT_DIR)) {
+  if (normalizedPath !== ROOT_DIR && !normalizedPath.startsWith(rootWithSep)) {
     return null;
   }
 

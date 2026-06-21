@@ -55,7 +55,7 @@
       return;
     }
 
-    window.navigator.serviceWorker.register("./service-worker.js?v=20260405-flow-premium").catch((error) => {
+    window.navigator.serviceWorker.register("./service-worker.js").catch((error) => {
       console.warn("No se pudo registrar el service worker:", error);
     });
   }

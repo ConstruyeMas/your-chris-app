@@ -1,15 +1,14 @@
-const CACHE_NAME = "your-chris-app-shell-v16";
+const CACHE_NAME = "your-chris-app-shell-v17";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./App_Recibo_Themes.html",
-  "./App_Recibo_Themes.html?v=20260405-flow-premium",
   "./manifest.webmanifest",
   "./config/shared-config.js",
+  "./assets/vendor/qrcode.min.js",
+  "./assets/vendor/jspdf.umd.min.js",
   "./core/app.css",
-  "./core/app.css?v=20260405-flow-premium",
   "./core/app.js",
-  "./core/app.js?v=20260405-flow-premium",
   "./core/config.js",
   "./core/supabase.js",
   "./core/auth.js",

@@ -21,8 +21,7 @@
     transitionMs: 520,
     supportEmail: shared.supportEmail || "chris@yourchisapp.com",
     mercadoPago: Object.freeze({
-      accountReference: (shared.mercadoPago && shared.mercadoPago.accountReference) || "722969010773010312",
-      checkoutMockPath: "./mock-mercadopago-checkout.html"
+      accountReference: (shared.mercadoPago && shared.mercadoPago.accountReference) || "722969010773010312"
     }),
     premiumPlan: Object.freeze({
       name: sharedPremiumPlan.name || "Your CHRIS App Premium Mensual",
