@@ -3,73 +3,90 @@ const path = require("path");
 const ROOT_DIR = path.resolve(__dirname, "..");
 const sharedConfig = require(path.join(ROOT_DIR, "config", "shared-config.js"));
 
-const DEFAULT_CONFIG = Object.freeze({
-  appName: sharedConfig.appName,
-  supportEmail: sharedConfig.supportEmail,
-  mercadoPago: {
-    mode: "mock",
-    accountReference: sharedConfig.mercadoPago.accountReference,
-    publicBaseUrl: "http://localhost:8787",
-    publicKey: "",
-    accessToken: "",
-    notificationUrl: "",
-    statementDescriptor: sharedConfig.mercadoPago.statementDescriptor
-  },
-  premiumPlan: {
-    name: sharedConfig.premiumPlan.name,
-    durationDays: sharedConfig.premiumPlan.durationDays,
-    monthlyPrice: sharedConfig.premiumPlan.monthlyPrice,
-    currency: sharedConfig.premiumPlan.currency
-  }
-});
+// Orden de precedencia (gana el ultimo):
+//   1. valores base de shared-config.js
+//   2. archivos locales gitignored (dev): mercadopago.local.json,
+//      supabase.local.json, supabase.public.json
+//   3. variables de entorno (produccion / hosting)
+//
+// Asi en local trabajas con archivos y en el host permanente (Render/Railway)
+// los secretos viven SOLO en variables de entorno, nunca en el repo.
 
-function isObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value);
-}
-
-function deepMerge(base, override) {
-  const merged = { ...base };
-
-  Object.keys(override || {}).forEach((key) => {
-    if (isObject(base[key]) && isObject(override[key])) {
-      merged[key] = deepMerge(base[key], override[key]);
-      return;
-    }
-
-    merged[key] = override[key];
-  });
-
-  return merged;
-}
-
-function loadLocalConfig() {
-  const filePath = path.join(ROOT_DIR, "config", "mercadopago.local.json");
-
+function readJsonIfExists(relPath) {
+  const filePath = path.join(ROOT_DIR, relPath);
   if (!fs.existsSync(filePath)) {
     return {};
   }
-
   try {
     return JSON.parse(fs.readFileSync(filePath, "utf8"));
   } catch (error) {
-    throw new Error(`No se pudo leer config/mercadopago.local.json: ${error.message}`);
+    throw new Error(`No se pudo leer ${relPath}: ${error.message}`);
   }
 }
 
+function env(name) {
+  const value = process.env[name];
+  return value && String(value).trim() ? String(value).trim() : "";
+}
+
+function isPlaceholder(value) {
+  return !value || /PEGA-AQUI|TU-PROYECTO|TU-ANON|xxxx/i.test(value);
+}
+
 function loadConfig() {
-  const localConfig = loadLocalConfig();
-  return deepMerge(DEFAULT_CONFIG, localConfig);
+  const mpLocal = readJsonIfExists("config/mercadopago.local.json").mercadoPago || {};
+  const sbPublic = readJsonIfExists("config/supabase.public.json");
+  const sbLocal = readJsonIfExists("config/supabase.local.json");
+
+  return {
+    appName: sharedConfig.appName,
+    supportEmail: sharedConfig.supportEmail,
+    publicBaseUrl: env("PUBLIC_BASE_URL") || mpLocal.publicBaseUrl || "http://localhost:8787",
+
+    mercadoPago: {
+      mode: env("MP_MODE") || mpLocal.mode || "mock",
+      accountReference: sharedConfig.mercadoPago.accountReference,
+      publicBaseUrl: env("PUBLIC_BASE_URL") || mpLocal.publicBaseUrl || "http://localhost:8787",
+      publicKey: env("MP_PUBLIC_KEY") || mpLocal.publicKey || "",
+      accessToken: env("MP_ACCESS_TOKEN") || mpLocal.accessToken || "",
+      notificationUrl: env("MP_NOTIFICATION_URL") || mpLocal.notificationUrl || "",
+      statementDescriptor: mpLocal.statementDescriptor || sharedConfig.mercadoPago.statementDescriptor
+    },
+
+    supabase: {
+      url: env("SUPABASE_URL") || sbPublic.url || "",
+      anonKey: env("SUPABASE_ANON_KEY") || sbPublic.anonKey || "",
+      serviceRoleKey: env("SUPABASE_SERVICE_ROLE_KEY") || sbLocal.serviceRoleKey || ""
+    },
+
+    premiumPlan: {
+      name: sharedConfig.premiumPlan.name,
+      durationDays: Number(env("PREMIUM_DURATION_DAYS") || sharedConfig.premiumPlan.durationDays),
+      monthlyPrice: Number(env("PREMIUM_MONTHLY_PRICE") || sharedConfig.premiumPlan.monthlyPrice),
+      currency: env("PREMIUM_CURRENCY") || sharedConfig.premiumPlan.currency
+    }
+  };
 }
 
 function hasMercadoPagoCredentials(config) {
   return Boolean(
-    config.mercadoPago.mode === "mercadopago-test" &&
-    config.mercadoPago.publicKey &&
+    config.mercadoPago.mode &&
+    config.mercadoPago.mode !== "mock" &&
     config.mercadoPago.accessToken
+  );
+}
+
+function hasSupabaseAdmin(config) {
+  return Boolean(
+    config.supabase.url &&
+    config.supabase.serviceRoleKey &&
+    !isPlaceholder(config.supabase.url) &&
+    !isPlaceholder(config.supabase.serviceRoleKey)
   );
 }
 
 module.exports = {
   loadConfig,
-  hasMercadoPagoCredentials
+  hasMercadoPagoCredentials,
+  hasSupabaseAdmin
 };

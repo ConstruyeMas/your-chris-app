@@ -8,9 +8,23 @@
   let lastError = null;
 
   async function loadPublicConfig() {
+    // 1) Endpoint del servidor (config por variables de entorno en hosting).
+    try {
+      const res = await window.fetch("./api/public-config", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.supabaseUrl) {
+          return { url: data.supabaseUrl, anonKey: data.supabaseAnonKey };
+        }
+      }
+    } catch (error) {
+      // sin servidor (ej. GitHub Pages): caemos al archivo estatico.
+    }
+
+    // 2) Archivo estatico (dev / hosting estatico).
     const res = await window.fetch("./config/supabase.public.json", { cache: "no-store" });
     if (!res.ok) {
-      throw new Error("No se pudo cargar config/supabase.public.json (HTTP " + res.status + ").");
+      throw new Error("No se pudo cargar la configuracion publica de Supabase (HTTP " + res.status + ").");
     }
     return res.json();
   }

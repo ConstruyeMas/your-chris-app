@@ -1,0 +1,32 @@
+# Despliegue del backend permanente (sirve frontend + API en un solo origen).
+# Render leera este archivo. Railway/Fly funcionan igual con su propia config.
+#
+# Los secretos NO van aqui: se cargan como variables de entorno en el panel
+# del host (sync: false = se piden en el dashboard, no se commitean).
+services:
+  - type: web
+    name: your-chris-app
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: PUBLIC_BASE_URL
+        sync: false   # ej. https://your-chris-app.onrender.com
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false   # SECRETO
+      - key: MP_MODE
+        value: mock    # cambiar a "mercadopago-prod" en Fase 3
+      - key: MP_ACCESS_TOKEN
+        sync: false   # SECRETO (Fase 3)
+      - key: MP_PUBLIC_KEY
+        sync: false
+      - key: MP_NOTIFICATION_URL
+        sync: false   # ej. https://your-chris-app.onrender.com/api/payments/webhook

@@ -1,7 +1,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const { loadConfig } = require("./config");
+const { loadConfig, hasSupabaseAdmin } = require("./config");
 const {
   completeMockPayment,
   createPaymentIntent,
@@ -9,6 +9,11 @@ const {
   getValidationPayload,
   handleWebhook
 } = require("./payment-service");
+const {
+  getUserFromToken,
+  getSubscription,
+  isCurrentlyActive
+} = require("./supabase-admin");
 
 const PORT = Number(process.env.PORT || 8787);
 // Anchor the project root to this file's location, not the launch directory,
@@ -91,6 +96,42 @@ const server = http.createServer(async (request, response) => {
   try {
     if (request.method === "GET" && requestUrl.pathname === "/api/health") {
       sendJson(response, 200, { ok: true });
+      return;
+    }
+
+    // Config publica para el frontend (url + anon de Supabase). Permite que
+    // el hosting inyecte estos valores por variables de entorno sin commitearlos.
+    if (request.method === "GET" && requestUrl.pathname === "/api/public-config") {
+      sendJson(response, 200, {
+        supabaseUrl: config.supabase.url || "",
+        supabaseAnonKey: config.supabase.anonKey || ""
+      });
+      return;
+    }
+
+    // Verificacion de premium del lado servidor (cierra H1):
+    // el cliente manda su access token; el servidor lo valida con Supabase y
+    // lee la suscripcion con service_role. La respuesta NO es falsificable
+    // editando localStorage.
+    if (request.method === "POST" && requestUrl.pathname === "/api/premium/check") {
+      if (!hasSupabaseAdmin(config)) {
+        sendJson(response, 200, { active: false, configured: false });
+        return;
+      }
+      const authHeader = request.headers["authorization"] || "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      const user = await getUserFromToken(config, token);
+      if (!user) {
+        sendError(response, 401, "Sesion invalida.");
+        return;
+      }
+      const subscription = await getSubscription(config, user.id);
+      sendJson(response, 200, {
+        configured: true,
+        active: isCurrentlyActive(subscription),
+        status: subscription ? subscription.status : "inactive",
+        currentPeriodEnd: subscription ? subscription.current_period_end : null
+      });
       return;
     }
 
