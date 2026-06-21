@@ -1,297 +1,190 @@
-const crypto = require("crypto");
-const { readStore, writeStore } = require("./store");
+// ============================================================================
+// Mercado Pago — SUSCRIPCION RECURRENTE (preapproval) + persistencia en Supabase
+//
+// Fase 3:
+//   - El usuario autoriza UNA vez (preapproval); MP cobra solo cada mes.
+//   - El webhook actualiza el estado real de la suscripcion en Supabase
+//     (service_role). El cliente nunca escribe premium.
+//   - Impago / cancelacion => degrada la cuenta a 'inactive'.
+//
+// Verificacion real pendiente: requiere credenciales MP y URL publica.
+// ============================================================================
 const { hasMercadoPagoCredentials } = require("./config");
+const { upsertSubscription, getSubscription } = require("./supabase-admin");
 
-function nowIso() {
-  return new Date().toISOString();
+const MP_API = "https://api.mercadopago.com";
+
+function addDays(date, days) {
+  const d = new Date(date);
+  d.setDate(d.getDate() + days);
+  return d.toISOString();
 }
 
-function addDays(isoString, days) {
-  const date = new Date(isoString);
-  date.setDate(date.getDate() + days);
-  return date.toISOString();
-}
-
-function statusLabel(status) {
-  const labels = {
-    active: "Activa",
-    pending: "Pendiente",
-    expired: "Vencida",
-    inactive: "Normal"
-  };
-
-  return labels[status] || "Normal";
-}
-
-function syncPremiumRecord(record) {
-  if (!record) {
-    return {
-      status: "inactive",
-      activationDate: "",
-      expirationDate: "",
-      paymentReference: "",
-      lastIntentId: "",
-      paymentStatus: "idle",
-      updatedAt: nowIso()
-    };
-  }
-
-  if (record.status === "active" && record.expirationDate) {
-    const expired = new Date(record.expirationDate).getTime() < Date.now();
-
-    if (expired) {
-      record.status = "expired";
-    }
-  }
-
-  record.updatedAt = nowIso();
-  return record;
-}
-
-function getPremiumPayload(installationId, config) {
-  const store = readStore();
-  const premiumRecord = syncPremiumRecord(store.premiums[installationId]);
-  store.premiums[installationId] = premiumRecord;
-  writeStore(store);
-
-  return {
-    mode: hasMercadoPagoCredentials(config) ? "mercadopago-test" : "mock",
-    planName: config.premiumPlan.name,
-    monthlyPriceLabel: `$${config.premiumPlan.monthlyPrice} ${config.premiumPlan.currency} / mes`,
-    cycleLabel: `Activacion mensual por ${config.premiumPlan.durationDays} dias`,
-    premium: premiumRecord
-  };
-}
-
-function createIntentRecord(installationId, customerSnapshot, config) {
-  const store = readStore();
-  const intentId = crypto.randomUUID();
-  const paymentReference = `MP-${Date.now().toString().slice(-8)}-${Math.floor(Math.random() * 900 + 100)}`;
-  const providerMode = hasMercadoPagoCredentials(config) ? "mercadopago-test" : "mock";
-  const checkoutUrl = providerMode === "mock"
-    ? `${config.mercadoPago.publicBaseUrl}${config.mercadoPago.checkoutMockPath || "/mock-mercadopago-checkout.html"}?intent=${encodeURIComponent(intentId)}&installationId=${encodeURIComponent(installationId)}`
-    : "";
-
-  const intentRecord = {
-    id: intentId,
-    installationId,
-    createdAt: nowIso(),
-    updatedAt: nowIso(),
-    status: "pending",
-    paymentStatus: "pending",
-    paymentReference,
-    customerSnapshot,
-    providerMode,
-    providerReference: "",
-    checkoutUrl
-  };
-
-  store.intents[intentId] = intentRecord;
-  store.premiums[installationId] = syncPremiumRecord({
-    ...(store.premiums[installationId] || {}),
-    status: "pending",
-    paymentStatus: "pending",
-    paymentReference,
-    lastIntentId: intentId,
-    updatedAt: nowIso()
-  });
-  writeStore(store);
-
-  return intentRecord;
-}
-
-async function createMercadoPagoPreference(intentRecord, config) {
-  const response = await fetch("https://api.mercadopago.com/checkout/preferences", {
-    method: "POST",
+async function mpFetch(config, urlPath, options) {
+  const response = await fetch(MP_API + urlPath, {
+    ...options,
     headers: {
       Authorization: `Bearer ${config.mercadoPago.accessToken}`,
-      "Content-Type": "application/json"
-    },
+      "Content-Type": "application/json",
+      ...(options && options.headers ? options.headers : {})
+    }
+  });
+  const text = await response.text();
+  let body = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch (error) {
+    body = { raw: text };
+  }
+  if (!response.ok) {
+    const message = body && body.message ? body.message : ("HTTP " + response.status);
+    throw new Error("Mercado Pago: " + message);
+  }
+  return body;
+}
+
+// Crea la suscripcion recurrente y deja la cuenta en 'pending' hasta que MP
+// confirme la autorizacion via webhook.
+async function createPreapproval(config, user) {
+  if (!hasMercadoPagoCredentials(config)) {
+    throw new Error("Mercado Pago sin configurar (falta MP_ACCESS_TOKEN / MP_MODE).");
+  }
+
+  const plan = config.premiumPlan;
+  const backUrl = `${config.mercadoPago.publicBaseUrl}/App_Recibo_Themes.html`;
+
+  const preapproval = await mpFetch(config, "/preapproval", {
+    method: "POST",
     body: JSON.stringify({
-      items: [
-        {
-          title: config.premiumPlan.name,
-          quantity: 1,
-          unit_price: Number(config.premiumPlan.monthlyPrice),
-          currency_id: config.premiumPlan.currency
-        }
-      ],
-      external_reference: intentRecord.id,
-      notification_url: config.mercadoPago.notificationUrl || undefined,
-      back_urls: {
-        success: `${config.mercadoPago.publicBaseUrl}/App_Recibo_Themes.html?payment_status=approved&intent_id=${encodeURIComponent(intentRecord.id)}`,
-        failure: `${config.mercadoPago.publicBaseUrl}/App_Recibo_Themes.html?payment_status=rejected&intent_id=${encodeURIComponent(intentRecord.id)}`,
-        pending: `${config.mercadoPago.publicBaseUrl}/App_Recibo_Themes.html?payment_status=pending&intent_id=${encodeURIComponent(intentRecord.id)}`
-      },
-      auto_return: "approved",
-      metadata: {
-        installation_id: intentRecord.installationId,
-        intent_id: intentRecord.id
-      },
-      statement_descriptor: config.mercadoPago.statementDescriptor
+      reason: plan.name,
+      external_reference: user.id,
+      payer_email: user.email,
+      back_url: backUrl,
+      status: "pending",
+      auto_recurring: {
+        frequency: 1,
+        frequency_type: "months",
+        transaction_amount: Number(plan.monthlyPrice),
+        currency_id: plan.currency
+      }
     })
   });
 
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || "No se pudo crear la preferencia de Mercado Pago");
-  }
-
-  return response.json();
-}
-
-async function createPaymentIntent(installationId, customerSnapshot, config) {
-  const intentRecord = createIntentRecord(installationId, customerSnapshot, config);
-
-  if (hasMercadoPagoCredentials(config)) {
-    const preference = await createMercadoPagoPreference(intentRecord, config);
-    const store = readStore();
-    store.intents[intentRecord.id] = {
-      ...store.intents[intentRecord.id],
-      checkoutUrl: preference.sandbox_init_point || preference.init_point,
-      providerReference: preference.id || ""
-    };
-    writeStore(store);
-  }
-
-  return getValidationPayload(intentRecord.id, installationId, config);
-}
-
-function activatePremium(installationId, paymentReference, config) {
-  const store = readStore();
-  const activationDate = nowIso();
-  const expirationDate = addDays(activationDate, config.premiumPlan.durationDays);
-
-  store.premiums[installationId] = syncPremiumRecord({
-    ...(store.premiums[installationId] || {}),
-    status: "active",
-    activationDate,
-    expirationDate,
-    paymentReference,
-    paymentStatus: "approved",
-    updatedAt: nowIso()
+  await upsertSubscription(config, user.id, {
+    status: "pending",
+    mp_preapproval_id: preapproval.id || "",
+    mp_payer_id: preapproval.payer_id ? String(preapproval.payer_id) : "",
+    payment_reference: preapproval.id || ""
   });
-  writeStore(store);
-
-  return store.premiums[installationId];
-}
-
-function completeMockPayment(intentId, installationId, decision, config) {
-  const store = readStore();
-  const intent = store.intents[intentId];
-
-  if (!intent || intent.installationId !== installationId) {
-    throw new Error("Intento de pago no encontrado para esta instalacion.");
-  }
-
-  intent.updatedAt = nowIso();
-  intent.paymentStatus = decision;
-  intent.status = decision;
-  writeStore(store);
-
-  if (decision === "approved") {
-    activatePremium(installationId, intent.paymentReference, config);
-  } else if (decision === "pending") {
-    store.premiums[installationId] = syncPremiumRecord({
-      ...(store.premiums[installationId] || {}),
-      status: "pending",
-      paymentStatus: "pending",
-      paymentReference: intent.paymentReference,
-      lastIntentId: intentId
-    });
-    writeStore(store);
-  } else {
-    store.premiums[installationId] = syncPremiumRecord({
-      ...(store.premiums[installationId] || {}),
-      status: "inactive",
-      paymentStatus: decision,
-      paymentReference: intent.paymentReference,
-      lastIntentId: intentId
-    });
-    writeStore(store);
-  }
-
-  return getValidationPayload(intentId, installationId, config);
-}
-
-function getValidationPayload(intentId, installationId, config) {
-  const store = readStore();
-  const intent = store.intents[intentId];
-  const premiumPayload = getPremiumPayload(installationId, config);
 
   return {
-    ...premiumPayload,
-    intentId,
-    checkoutUrl: intent ? intent.checkoutUrl : "",
-    paymentStatus: intent ? intent.paymentStatus : premiumPayload.premium.paymentStatus,
-    paymentReference: intent ? intent.paymentReference : premiumPayload.premium.paymentReference
+    preapprovalId: preapproval.id || "",
+    initPoint: preapproval.init_point || preapproval.sandbox_init_point || ""
   };
 }
 
-async function handleWebhook(payload, config) {
-  const store = readStore();
-  store.notifications.unshift({
-    receivedAt: nowIso(),
-    payload
-  });
-  store.notifications = store.notifications.slice(0, 50);
-  writeStore(store);
+// Mapea el estado de un preapproval de MP al estado de nuestra suscripcion.
+function mapPreapprovalStatus(mpStatus) {
+  switch (mpStatus) {
+    case "authorized":
+      return "active";
+    case "pending":
+      return "pending";
+    case "paused":
+    case "cancelled":
+      return "inactive";
+    default:
+      return "inactive";
+  }
+}
 
+// Procesa una notificacion de MP. Devuelve un resumen para el log.
+async function handleWebhook(config, payload, query) {
   if (!hasMercadoPagoCredentials(config)) {
-    return { ok: true, mode: "mock" };
+    return { ok: true, mode: "mock", processed: false };
   }
 
-  const paymentId = payload && payload.data && payload.data.id;
-  const notificationType = payload && payload.type;
+  // MP manda el tipo/topic y el id por body o por querystring.
+  const type = (payload && (payload.type || payload.topic)) || (query && (query.type || query.topic)) || "";
+  const dataId =
+    (payload && payload.data && payload.data.id) ||
+    (payload && payload.id) ||
+    (query && query.id) ||
+    "";
 
-  if (!paymentId || notificationType !== "payment") {
-    return { ok: true, mode: "mercadopago-test", processed: false };
+  if (!dataId) {
+    return { ok: true, processed: false, reason: "sin id" };
   }
 
-  const response = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
-    headers: {
-      Authorization: `Bearer ${config.mercadoPago.accessToken}`
+  // Suscripcion (preapproval): autorizada / pausada / cancelada.
+  if (/preapproval/i.test(type)) {
+    const pre = await mpFetch(config, "/preapproval/" + encodeURIComponent(dataId), { method: "GET" });
+    const userId = pre.external_reference;
+    if (!userId) {
+      return { ok: true, processed: false, reason: "preapproval sin external_reference" };
     }
+
+    const status = mapPreapprovalStatus(pre.status);
+    const fields = {
+      status,
+      mp_preapproval_id: pre.id || dataId,
+      mp_payer_id: pre.payer_id ? String(pre.payer_id) : "",
+      payment_reference: pre.id || dataId
+    };
+    if (status === "active") {
+      fields.current_period_end = addDays(new Date(), config.premiumPlan.durationDays);
+    }
+    await upsertSubscription(config, userId, fields);
+    return { ok: true, processed: true, kind: "preapproval", status };
+  }
+
+  // Pago recurrente autorizado: extiende el periodo pagado.
+  if (/payment/i.test(type)) {
+    const payment = await mpFetch(config, "/v1/payments/" + encodeURIComponent(dataId), { method: "GET" });
+    const userId = payment.external_reference || (payment.metadata && payment.metadata.user_id);
+    if (!userId) {
+      return { ok: true, processed: false, reason: "payment sin external_reference" };
+    }
+    if (payment.status === "approved") {
+      await upsertSubscription(config, userId, {
+        status: "active",
+        last_payment_id: String(payment.id || dataId),
+        current_period_end: addDays(new Date(), config.premiumPlan.durationDays)
+      });
+      return { ok: true, processed: true, kind: "payment", status: "active" };
+    }
+    // Pago rechazado/cancelado: degrada (impago).
+    if (payment.status === "rejected" || payment.status === "cancelled") {
+      const sub = await getSubscription(config, userId);
+      // Solo degrada si el periodo ya vencio; si sigue vigente, respeta lo pagado.
+      const stillValid = sub && sub.current_period_end && new Date(sub.current_period_end).getTime() > Date.now();
+      if (!stillValid) {
+        await upsertSubscription(config, userId, { status: "inactive" });
+      }
+      return { ok: true, processed: true, kind: "payment", status: payment.status };
+    }
+    return { ok: true, processed: true, kind: "payment", status: payment.status || "pending" };
+  }
+
+  return { ok: true, processed: false, reason: "tipo no manejado: " + type };
+}
+
+// SOLO para desarrollo local en modo mock: activa premium sin pago real,
+// escribiendo en Supabase. Cerrado en produccion (cierra H4).
+async function mockActivate(config, user) {
+  if (config.mercadoPago.mode !== "mock") {
+    throw new Error("La activacion de prueba esta deshabilitada fuera de modo mock.");
+  }
+  await upsertSubscription(config, user.id, {
+    status: "active",
+    payment_reference: "MOCK-" + Date.now(),
+    current_period_end: addDays(new Date(), config.premiumPlan.durationDays)
   });
-
-  if (!response.ok) {
-    throw new Error("No se pudo validar el pago reportado por Mercado Pago.");
-  }
-
-  const payment = await response.json();
-  const installationId = payment.metadata && payment.metadata.installation_id;
-  const intentId = payment.metadata && payment.metadata.intent_id;
-
-  if (intentId) {
-    const currentStore = readStore();
-    if (currentStore.intents[intentId]) {
-      currentStore.intents[intentId].paymentStatus = payment.status || "pending";
-      currentStore.intents[intentId].status = payment.status || "pending";
-      currentStore.intents[intentId].providerReference = String(payment.id || paymentId);
-      currentStore.intents[intentId].updatedAt = nowIso();
-      writeStore(currentStore);
-    }
-  }
-
-  if (payment.status === "approved" && installationId) {
-    activatePremium(installationId, payment.id || paymentId, config);
-  }
-
-  return {
-    ok: true,
-    mode: "mercadopago-test",
-    processed: true,
-    paymentId,
-    intentId: intentId || "",
-    paymentStatus: payment.status || "pending"
-  };
+  return { ok: true, status: "active", mode: "mock" };
 }
 
 module.exports = {
-  completeMockPayment,
-  createPaymentIntent,
-  getPremiumPayload,
-  getValidationPayload,
+  createPreapproval,
   handleWebhook,
-  statusLabel
+  mockActivate
 };

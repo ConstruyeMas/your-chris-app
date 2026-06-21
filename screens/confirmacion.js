@@ -41,7 +41,7 @@
 
     let sendLock = false;
 
-    function sendWhatsApp() {
+    async function sendWhatsApp() {
       if (sendLock) {
         return;
       }
@@ -67,7 +67,8 @@
         return;
       }
 
-      const isFreemium = !premiumManager.canUsePremium();
+      // El premium se confirma en el SERVIDOR, no en localStorage (cierra H1).
+      const isFreemium = !(await premiumManager.verifyActiveOnServer());
 
       if (isFreemium) {
         const currentCount = readFreeSends();

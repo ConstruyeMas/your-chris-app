@@ -3,11 +3,9 @@ const fs = require("fs");
 const path = require("path");
 const { loadConfig, hasSupabaseAdmin } = require("./config");
 const {
-  completeMockPayment,
-  createPaymentIntent,
-  getPremiumPayload,
-  getValidationPayload,
-  handleWebhook
+  createPreapproval,
+  handleWebhook,
+  mockActivate
 } = require("./payment-service");
 const {
   getUserFromToken,
@@ -61,6 +59,11 @@ function readRequestBody(request) {
 
     request.on("error", reject);
   });
+}
+
+function bearerToken(request) {
+  const authHeader = request.headers["authorization"] || "";
+  return authHeader.replace(/^Bearer\s+/i, "").trim();
 }
 
 function serveStaticFile(response, filePath) {
@@ -118,9 +121,7 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 200, { active: false, configured: false });
         return;
       }
-      const authHeader = request.headers["authorization"] || "";
-      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-      const user = await getUserFromToken(config, token);
+      const user = await getUserFromToken(config, bearerToken(request));
       if (!user) {
         sendError(response, 401, "Sesion invalida.");
         return;
@@ -135,61 +136,45 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
-    if (request.method === "GET" && requestUrl.pathname === "/api/premium/status") {
-      const installationId = requestUrl.searchParams.get("installationId");
-
-      if (!installationId) {
-        sendError(response, 400, "installationId es obligatorio.");
+    // Inicia la suscripcion recurrente con Mercado Pago (requiere sesion).
+    if (request.method === "POST" && requestUrl.pathname === "/api/subscription/start") {
+      if (!hasSupabaseAdmin(config)) {
+        sendError(response, 503, "Cuentas no configuradas en el servidor.");
         return;
       }
-
-      sendJson(response, 200, getPremiumPayload(installationId, config));
-      return;
-    }
-
-    if (request.method === "POST" && requestUrl.pathname === "/api/payments/create-intent") {
-      const body = await readRequestBody(request);
-      const installationId = body.installationId;
-
-      if (!installationId) {
-        sendError(response, 400, "installationId es obligatorio.");
+      const user = await getUserFromToken(config, bearerToken(request));
+      if (!user) {
+        sendError(response, 401, "Sesion invalida.");
         return;
       }
-
-      const payload = await createPaymentIntent(installationId, body.customerSnapshot || {}, config);
-      sendJson(response, 200, payload);
+      const result = await createPreapproval(config, user);
+      sendJson(response, 200, result);
       return;
     }
 
-    if (request.method === "GET" && requestUrl.pathname === "/api/payments/validate") {
-      const installationId = requestUrl.searchParams.get("installationId");
-      const intentId = requestUrl.searchParams.get("intentId");
-
-      if (!installationId || !intentId) {
-        sendError(response, 400, "installationId e intentId son obligatorios.");
+    // Activacion de prueba: SOLO en modo mock (dev). En produccion el
+    // payment-service la rechaza, asi que no hay autoactivacion gratis (H4).
+    if (request.method === "POST" && requestUrl.pathname === "/api/subscription/mock-activate") {
+      if (!hasSupabaseAdmin(config)) {
+        sendError(response, 503, "Cuentas no configuradas en el servidor.");
         return;
       }
-
-      sendJson(response, 200, getValidationPayload(intentId, installationId, config));
+      const user = await getUserFromToken(config, bearerToken(request));
+      if (!user) {
+        sendError(response, 401, "Sesion invalida.");
+        return;
+      }
+      const result = await mockActivate(config, user);
+      sendJson(response, 200, result);
       return;
     }
 
-    if (request.method === "POST" && requestUrl.pathname === "/api/payments/mock-complete") {
-      const body = await readRequestBody(request);
-      const payload = completeMockPayment(
-        body.intentId,
-        body.installationId,
-        body.status,
-        config
-      );
-      sendJson(response, 200, payload);
-      return;
-    }
-
+    // Webhook de Mercado Pago: actualiza la suscripcion segun el evento real.
     if (request.method === "POST" && requestUrl.pathname === "/api/payments/webhook") {
       const body = await readRequestBody(request);
-      const payload = await handleWebhook(body, config);
-      sendJson(response, 200, payload);
+      const query = Object.fromEntries(requestUrl.searchParams.entries());
+      const result = await handleWebhook(config, body, query);
+      sendJson(response, 200, result);
       return;
     }
 

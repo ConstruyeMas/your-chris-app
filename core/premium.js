@@ -154,9 +154,62 @@
       return refresh();
     }
 
-    // Fase 3: suscripcion recurrente con Mercado Pago (preapproval).
+    // Inicia la suscripcion recurrente: pide al servidor crear el preapproval
+    // de Mercado Pago y redirige al checkout. El usuario autoriza una vez.
     async function startCheckout() {
-      throw new Error("La suscripcion mensual con Mercado Pago se habilita en la siguiente fase.");
+      const token = await ChrisApp.auth.getAccessToken();
+      if (!token) {
+        throw new Error("Inicia sesion para activar premium.");
+      }
+      const res = await window.fetch(config.apiBase + "/subscription/start", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer " + token
+        }
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || "No se pudo iniciar la suscripcion.");
+      }
+      const data = await res.json();
+      if (!data.initPoint) {
+        throw new Error("Mercado Pago no devolvio el checkout.");
+      }
+      window.location.href = data.initPoint;
+    }
+
+    // Enforcement del lado servidor (cierra H1): pregunta al servidor si la
+    // suscripcion esta vigente. Editar localStorage no cambia esta respuesta.
+    async function verifyActiveOnServer() {
+      try {
+        const token = await ChrisApp.auth.getAccessToken();
+        if (!token) {
+          return false;
+        }
+        const res = await window.fetch(config.apiBase + "/premium/check", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token
+          }
+        });
+        if (!res.ok) {
+          return false;
+        }
+        const data = await res.json();
+        if (data.configured) {
+          // Sincroniza el estado local con la verdad del servidor.
+          syncPremium({
+            status: data.active ? "active" : (data.status || "inactive"),
+            expirationDate: data.currentPeriodEnd || "",
+            apiAvailable: true
+          });
+        }
+        return data.active === true;
+      } catch (error) {
+        return false;
+      }
     }
 
     function canUsePremium() {
@@ -171,6 +224,7 @@
       bootstrap,
       refresh,
       canUsePremium,
+      verifyActiveOnServer,
       getStatusMeta,
       normalizePremiumState,
       startCheckout,
