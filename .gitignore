@@ -1,6 +1,7 @@
 Thumbs.db
 .DS_Store
 config/mercadopago.local.json
+config/supabase.local.json
 server/data/runtime-store.json
 .claude/
 .edge-headless/

@@ -1,0 +1,4 @@
+{
+  "_comment": "Copia este archivo a 'supabase.local.json' (gitignored) y pega tu service_role key. NUNCA la subas a git ni la pegues en chat.",
+  "serviceRoleKey": "PEGA-AQUI-TU-SERVICE-ROLE-KEY"
+}
