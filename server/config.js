@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
-const sharedConfig = require(path.join(process.cwd(), "config", "shared-config.js"));
+const ROOT_DIR = path.resolve(__dirname, "..");
+const sharedConfig = require(path.join(ROOT_DIR, "config", "shared-config.js"));
 
 const DEFAULT_CONFIG = Object.freeze({
   appName: sharedConfig.appName,
@@ -42,7 +43,7 @@ function deepMerge(base, override) {
 }
 
 function loadLocalConfig() {
-  const filePath = path.join(process.cwd(), "config", "mercadopago.local.json");
+  const filePath = path.join(ROOT_DIR, "config", "mercadopago.local.json");
 
   if (!fs.existsSync(filePath)) {
     return {};

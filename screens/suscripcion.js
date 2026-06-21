@@ -11,7 +11,7 @@
     let closeTimer = null;
 
     function showSendRequired() {
-      elements.notice.textContent = "Necesitas premium activa para enviar el recibo por WhatsApp.";
+      elements.notice.textContent = "Ya usaste tus 2 envios gratis de prueba. Activa premium para seguir enviando por WhatsApp.";
     }
 
     function render() {

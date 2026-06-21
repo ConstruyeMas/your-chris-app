@@ -11,7 +11,9 @@ const {
 } = require("./payment-service");
 
 const PORT = Number(process.env.PORT || 8787);
-const ROOT_DIR = process.cwd();
+// Anchor the project root to this file's location, not the launch directory,
+// so the server serves the right files regardless of where it is started from.
+const ROOT_DIR = path.resolve(__dirname, "..");
 const config = loadConfig();
 config.mercadoPago.checkoutMockPath = "/mock-mercadopago-checkout.html";
 config.mercadoPago.publicBaseUrl = config.mercadoPago.publicBaseUrl || `http://localhost:${PORT}`;
@@ -150,7 +152,14 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
-    const pathname = requestUrl.pathname === "/" ? "/index.html" : requestUrl.pathname;
+    const rawPathname = requestUrl.pathname === "/" ? "/index.html" : requestUrl.pathname;
+    let pathname;
+    try {
+      pathname = decodeURIComponent(rawPathname);
+    } catch (decodeError) {
+      sendError(response, 400, "Ruta invalida.");
+      return;
+    }
     const filePath = safeFilePath(pathname.replace(/^\//, ""));
 
     if (!filePath) {

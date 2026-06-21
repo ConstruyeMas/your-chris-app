@@ -2,3 +2,7 @@ Thumbs.db
 .DS_Store
 config/mercadopago.local.json
 server/data/runtime-store.json
+.claude/
+.edge-headless/
+_no_app_runtime/
+node_modules/

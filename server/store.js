@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const DATA_DIR = path.join(process.cwd(), "server", "data");
+const DATA_DIR = path.join(path.resolve(__dirname, ".."), "server", "data");
 const STORE_FILE = path.join(DATA_DIR, "runtime-store.json");
 
 function ensureStoreFile() {
