@@ -1,4 +1,4 @@
-const CACHE_NAME = "your-chris-app-shell-v13";
+const CACHE_NAME = "your-chris-app-shell-v14";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -11,6 +11,8 @@ const APP_SHELL = [
   "./core/app.js",
   "./core/app.js?v=20260405-flow-premium",
   "./core/config.js",
+  "./core/supabase.js",
+  "./core/auth.js",
   "./core/storage.js",
   "./core/receipts.js",
   "./core/premium.js",
@@ -18,6 +20,7 @@ const APP_SHELL = [
   "./core/navigation.js",
   "./core/slider.js",
   "./screens/splash.js",
+  "./screens/auth.js",
   "./screens/formulario.js",
   "./screens/suscripcion.js",
   "./screens/preview.js",

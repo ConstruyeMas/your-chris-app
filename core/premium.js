@@ -2,12 +2,15 @@
   const ChrisApp = window.ChrisApp || (window.ChrisApp = {});
   const config = ChrisApp.config;
   const storage = ChrisApp.storage;
-  const receipts = ChrisApp.receipts;
 
   function nowIso() {
     return new Date().toISOString();
   }
 
+  // El estado premium ahora pertenece a un USUARIO (auth) y se lee desde la
+  // tabla subscriptions de Supabase. RLS deja al cliente LEER su fila pero no
+  // escribirla: el cache en localStorage es solo para pintar rapido, NUNCA la
+  // fuente de verdad. En cada arranque se refresca desde el servidor.
   function normalizePremiumState(raw) {
     const source = raw || {};
     const expirationDate = source.expirationDate || "";
@@ -15,7 +18,6 @@
 
     if (status === "active" && expirationDate) {
       const isExpired = new Date(expirationDate).getTime() < Date.now();
-
       if (isExpired) {
         status = "expired";
       }
@@ -28,7 +30,8 @@
       paymentReference: source.paymentReference || "",
       lastIntentId: source.lastIntentId || "",
       paymentStatus: source.paymentStatus || "idle",
-      mode: source.mode || "mock",
+      mode: source.mode || "supabase",
+      userId: source.userId || "",
       installationId: source.installationId || storage.getInstallationId(),
       apiAvailable: source.apiAvailable === true,
       updatedAt: source.updatedAt || nowIso(),
@@ -40,41 +43,34 @@
 
   function statusMeta(status) {
     const map = {
-      active: {
-        label: "Activa",
-        tone: "active"
-      },
-      pending: {
-        label: "Pendiente",
-        tone: "pending"
-      },
-      expired: {
-        label: "Vencida",
-        tone: "expired"
-      },
-      inactive: {
-        label: "Normal",
-        tone: "inactive"
-      }
+      active: { label: "Activa", tone: "active" },
+      pending: { label: "Pendiente", tone: "pending" },
+      expired: { label: "Vencida", tone: "expired" },
+      inactive: { label: "Normal", tone: "inactive" }
     };
-
     return map[status] || map.inactive;
   }
 
-  async function requestJson(url, options) {
-    const response = await window.fetch(url, {
-      headers: {
-        "Content-Type": "application/json"
-      },
-      ...options
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(errorText || `HTTP ${response.status}`);
+  function mapSubscriptionRow(row) {
+    if (!row) {
+      return {
+        status: "inactive",
+        expirationDate: "",
+        paymentReference: "",
+        paymentStatus: "idle",
+        updatedAt: nowIso()
+      };
     }
 
-    return response.json();
+    return {
+      status: row.status || "inactive",
+      expirationDate: row.current_period_end || "",
+      paymentReference: row.payment_reference || "",
+      paymentStatus: row.status === "active"
+        ? "approved"
+        : (row.status === "pending" ? "pending" : "idle"),
+      updatedAt: row.updated_at || nowIso()
+    };
   }
 
   function createPremiumManager(options) {
@@ -85,6 +81,7 @@
         ...state.premium,
         ...nextState
       });
+      // Cache solo para UI; no es autoritativo.
       storage.writePremiumState(state.premium);
 
       if (typeof options.onChange === "function") {
@@ -94,84 +91,72 @@
       return state.premium;
     }
 
-    function updateFromServer(payload) {
-      return syncPremium({
-        ...payload.premium,
-        mode: payload.mode || state.premium.mode,
-        apiAvailable: true,
-        planName: payload.planName || config.premiumPlan.name,
-        monthlyPriceLabel: payload.monthlyPriceLabel || config.premiumPlan.monthlyPriceLabel,
-        cycleLabel: payload.cycleLabel || config.premiumPlan.cycleLabel
-      });
-    }
+    // Lee la suscripcion real del usuario desde Supabase.
+    async function refresh() {
+      let user = null;
+      try {
+        user = await ChrisApp.auth.getUser();
+      } catch (error) {
+        user = null;
+      }
 
-    async function bootstrap() {
-      syncPremium(storage.readPremiumState() || {
-        installationId: storage.getInstallationId()
-      });
+      if (!user) {
+        return syncPremium({
+          status: "inactive",
+          activationDate: "",
+          expirationDate: "",
+          paymentReference: "",
+          paymentStatus: "idle",
+          userId: "",
+          apiAvailable: false,
+          updatedAt: nowIso()
+        });
+      }
 
       try {
-        const payload = await requestJson(`${config.apiBase}/premium/status?installationId=${encodeURIComponent(state.premium.installationId)}`);
-        updateFromServer(payload);
+        const sb = await ChrisApp.supabaseClient.getClient();
+        const { data, error } = await sb
+          .from("subscriptions")
+          .select("status, current_period_end, payment_reference, updated_at")
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+        if (error) {
+          throw error;
+        }
+
+        return syncPremium({
+          ...mapSubscriptionRow(data),
+          userId: user.id,
+          apiAvailable: true
+        });
       } catch (error) {
-        syncPremium({
+        // Si no se puede verificar, NO regalamos premium: degradamos a inactive.
+        console.warn("No se pudo leer la suscripcion:", error.message || error);
+        return syncPremium({
+          status: "inactive",
+          userId: user.id,
           apiAvailable: false,
           updatedAt: nowIso()
         });
       }
     }
 
-    async function validateReturnFlow() {
-      const url = new URL(window.location.href);
-      const intentId = url.searchParams.get("intent_id");
-      const paymentStatus = url.searchParams.get("payment_status");
-
-      if (!intentId) {
-        return null;
-      }
-
-      try {
-        const payload = await requestJson(`${config.apiBase}/payments/validate?installationId=${encodeURIComponent(state.premium.installationId)}&intentId=${encodeURIComponent(intentId)}`);
-        const premiumState = updateFromServer(payload);
-
-        if (paymentStatus) {
-          premiumState.paymentStatus = paymentStatus;
-          syncPremium(premiumState);
-        }
-
-        url.searchParams.delete("intent_id");
-        url.searchParams.delete("payment_status");
-        window.history.replaceState({}, document.title, url.pathname + (url.search ? url.search : ""));
-        return premiumState;
-      } catch (error) {
-        console.warn("No se pudo validar el retorno de pago:", error);
-        return null;
-      }
+    async function bootstrap() {
+      // Pinta rapido con cache, luego refresca de servidor (autoritativo).
+      syncPremium(storage.readPremiumState() || {});
+      await refresh();
     }
 
-    async function startCheckout(customerSnapshot) {
-      const payload = await requestJson(`${config.apiBase}/payments/create-intent`, {
-        method: "POST",
-        body: JSON.stringify({
-          installationId: state.premium.installationId,
-          customerSnapshot: {
-            nombre: receipts.sanitizeText(customerSnapshot.nombre),
-            concepto: receipts.sanitizeText(customerSnapshot.concepto),
-            monto: customerSnapshot.monto,
-            montoValue: Number(customerSnapshot.montoValue || 0)
-          }
-        })
-      });
+    // Fase 3 (Mercado Pago): al volver de un checkout, basta refrescar el
+    // estado real desde el servidor.
+    async function validateReturnFlow() {
+      return refresh();
+    }
 
-      updateFromServer(payload);
-      syncPremium({
-        status: "pending",
-        paymentStatus: payload.paymentStatus || "pending",
-        lastIntentId: payload.intentId || "",
-        paymentReference: payload.paymentReference || ""
-      });
-
-      window.location.href = payload.checkoutUrl;
+    // Fase 3: suscripcion recurrente con Mercado Pago (preapproval).
+    async function startCheckout() {
+      throw new Error("La suscripcion mensual con Mercado Pago se habilita en la siguiente fase.");
     }
 
     function canUsePremium() {
@@ -184,6 +169,7 @@
 
     return {
       bootstrap,
+      refresh,
       canUsePremium,
       getStatusMeta,
       normalizePremiumState,

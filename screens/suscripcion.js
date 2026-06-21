@@ -29,8 +29,8 @@
       elements.statusBadge.textContent = statusMeta.label;
       elements.statusBadge.dataset.status = statusMeta.tone;
       elements.statusDetail.textContent = premiumState.apiAvailable
-        ? `Estado sincronizado para esta instalacion: ${statusMeta.label.toLowerCase()}.`
-        : "Sin API local activa. Inicia el servidor para probar la validacion premium.";
+        ? `Estado sincronizado con tu cuenta: ${statusMeta.label.toLowerCase()}.`
+        : "No pudimos verificar tu suscripcion en este momento. Revisa tu conexion.";
 
       if (premiumState.paymentReference) {
         elements.paymentReference.textContent = premiumState.paymentReference;
@@ -43,7 +43,7 @@
       if (premiumState.status === "active") {
         elements.notice.textContent = "Tu premium esta activa. Ya puedes enviarlo por WhatsApp.";
       } else if (premiumState.status === "pending") {
-        elements.notice.textContent = "Tu pago esta pendiente de validacion. En modo prueba se activa al aprobar el checkout local.";
+        elements.notice.textContent = "Tu pago esta pendiente de validacion con Mercado Pago.";
       } else if (premiumState.status === "expired") {
         elements.notice.textContent = "Tu premium vencio. Activa un nuevo pago mensual para volver a compartir.";
       } else {
@@ -98,7 +98,7 @@
         await premiumManager.startCheckout(state.form);
       } catch (error) {
         console.error("No se pudo iniciar el pago:", error);
-        elements.notice.textContent = "No se pudo iniciar el pago. Usa npm run dev para habilitar la validacion local.";
+        elements.notice.textContent = error.message || "No se pudo iniciar el pago.";
         elements.payButton.classList.remove("is-loading");
       }
     });

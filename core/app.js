@@ -517,14 +517,89 @@
       swipeStart = null;
     }, { passive: true });
 
+    // ---- Autenticacion (Fase 1) ----
+    const authElements = {
+      root: document.getElementById("auth-gate"),
+      title: document.getElementById("authTitle"),
+      tabs: document.querySelectorAll("[data-auth-tab]"),
+      form: document.getElementById("authForm"),
+      email: document.getElementById("authEmail"),
+      emailField: document.getElementById("authEmailField"),
+      password: document.getElementById("authPassword"),
+      passwordField: document.getElementById("authPasswordField"),
+      submit: document.getElementById("authSubmit"),
+      resetLink: document.getElementById("authResetLink"),
+      backLink: document.getElementById("authBackLink"),
+      message: document.getElementById("authMessage")
+    };
+    const accountEmailEl = document.getElementById("accountEmail");
+    const signOutButton = document.getElementById("signOutButton");
+
+    const authScreen = ChrisApp.screens.auth.init({
+      elements: authElements,
+      onAuthed() {}
+    });
+
+    async function applySession(session) {
+      const user = session ? session.user : null;
+
+      if (user) {
+        authScreen.hide();
+        if (accountEmailEl) {
+          accountEmailEl.textContent = user.email || "Sesion activa";
+        }
+        // La verdad del premium vive en el servidor: se relee del usuario.
+        await premiumManager.refresh();
+        suscripcion.render();
+        confirmacion.render();
+      } else {
+        // Sin sesion: bloquea la app y borra cualquier premium cacheado.
+        premiumManager.syncPremium({
+          status: "inactive",
+          userId: "",
+          apiAvailable: false
+        });
+        suscripcion.render();
+        authScreen.show();
+      }
+    }
+
+    if (signOutButton) {
+      signOutButton.addEventListener("click", async () => {
+        try {
+          closeHistory();
+          await ChrisApp.auth.signOut();
+        } catch (error) {
+          console.warn("No se pudo cerrar sesion:", error.message || error);
+        }
+      });
+    }
+
     ChrisApp.themes.apply(document);
     navigator.setInitial();
     renderFloatingChris(navigator.getCurrentId());
     renderBackButton(navigator.getCurrentId());
     renderHistory();
     registerServiceWorker();
-    await premiumManager.bootstrap();
-    await premiumManager.validateReturnFlow();
+
+    // Arranca la sesion. Si Supabase no esta configurado o no responde,
+    // mostramos el gate con un mensaje claro en vez de romper la app.
+    try {
+      await ChrisApp.auth.onChange((session, event) => {
+        if (event === "PASSWORD_RECOVERY") {
+          // Volvio desde el enlace de recuperacion: que defina nueva contraseña.
+          authScreen.showRecovery();
+          return;
+        }
+        applySession(session);
+      });
+      const session = await ChrisApp.auth.getSession();
+      await applySession(session);
+    } catch (error) {
+      console.warn("Auth no disponible:", error.message || error);
+      authScreen.show("No se pudo conectar con el servicio de cuentas. Revisa la configuracion de Supabase.");
+    }
+
     suscripcion.render();
     splashScreen.play();
   });
